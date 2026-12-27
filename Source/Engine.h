@@ -37,13 +37,15 @@ public:
                 auto& b = v.s->data;
                 const double inc = v.s->rate / sr * std::pow(2.0, (v.c.semis + global) / 12.0);
                 const double len = b.getNumSamples(), a = v.c.start * len, z = v.c.end * len;
+                v.holdGain = juce::jlimit(0.0f, 1.0f, v.holdGain + (v.hold ? -step : step));
+                if (v.hold && v.holdGain <= 0) continue;   // paused: position is kept
                 v.env += v.releasing ? -step : step;
                 v.env = juce::jmin(v.env, 1.0f);
                 if (v.pos >= z && v.c.mode == Loop) v.pos = a;
                 if (v.env <= 0 || v.pos >= z - 1) { end(v); continue; }
                 const int p = (int) v.pos; const float f = (float) (v.pos - p);
                 const float tail = v.c.mode == Loop ? 1.0f : (float) juce::jmin(1.0, (z - v.pos) / (inc * 128));
-                const float g = v.env * v.c.gain * tail;
+                const float g = v.env * v.c.gain * tail * v.holdGain;
                 auto read = [&](int ch) { auto* d = b.getReadPointer(ch); return d[p] + f * (d[p + 1] - d[p]); };
                 l += g * read(0); r += g * read(b.getNumChannels() > 1 ? 1 : 0);
                 if (v.c.pad == watched) position = (float) (v.pos / len);
@@ -59,18 +61,26 @@ public:
         if (t.isLocked() && recorder && channels > 1) recorder->write(out, n);
     }
 private:
-    struct Voice { Sample* s = nullptr; Command c; double pos = 0; float env = 0; bool releasing = false; uint64_t age = 0; };
+    struct Voice { Sample* s = nullptr; Command c; double pos = 0; float env = 0; bool releasing = false; uint64_t age = 0; bool hold = false; float holdGain = 1; };
     std::array<Voice, 64> voices; std::array<Command, 512> queue;
     juce::AbstractFifo fifo{512}; juce::CriticalSection producers;
     double sr = 44100; float pauseGain = 1; uint64_t counter = 0;
     void end(Voice& v) { v.s->users--; v.s = nullptr; }
     void handle(const Command& c) {
+        auto mine = [&](const Voice& v) { return v.s && v.c.pad == c.pad && ! v.releasing; };
+        if (c.type == 3) { for (auto& v : voices) if (mine(v)) v.hold = true; return; }
+        if (c.type == 4) {   // play: resume if possible, otherwise start
+            bool found = false;
+            for (auto& v : voices) if (mine(v)) { v.hold = false; found = true; }
+            if (found) { if (c.s) c.s->users--; return; }
+        }
         bool stopped = false;
         for (auto& v : voices)
             if (v.s && (c.type == 2 || (v.c.pad == c.pad && (c.type == 1 || c.mono || c.mode >= Toggle)))) {
+                if (v.hold) { end(v); continue; }
                 stopped |= ! v.releasing; v.releasing = true;
             }
-        if (c.type != 0 || ! c.s) return;
+        if ((c.type != 0 && c.type != 4) || ! c.s) return;
         if (stopped && c.mode >= Toggle) { c.s->users--; return; }   // second press stops
         Voice* best = &voices[0];
         for (auto& v : voices) { if (! v.s) { best = &v; break; } if (v.age < best->age) best = &v; }

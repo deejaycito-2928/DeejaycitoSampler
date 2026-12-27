@@ -85,9 +85,18 @@ public:
             g.fillRoundedRectangle(r, 8);
             g.setColour(i == selected ? juce::Colours::white : c.brighter(1.0f)); g.drawRoundedRectangle(r, 8, i == selected ? 4.0f : 2.0f);
             auto q = r.toNearestInt();
-            text(U(keys[i]), q.getX(), q.getY() + 8, q.getWidth(), 28, 24);
+            text(U(keys[i]), q.getX(), q.getY() + (i < STOP ? 3 : 8), q.getWidth(), 26, 23);
             const juce::ScopedLock l(lock);
-            text(pads[i].s ? pads[i].file.getFileNameWithoutExtension() : pads[i].name, q.getX() + 4, q.getY() + 40, q.getWidth() - 8, 28, 17);
+            text(pads[i].s ? pads[i].file.getFileNameWithoutExtension() : pads[i].name, q.getX() + 4, q.getY() + (i < STOP ? 29 : 40), q.getWidth() - 8, i < STOP ? 22 : 28, 16);
+            if (i < STOP) {
+                auto a = playArea(i), b = pauseArea(i);
+                g.setColour(juce::Colours::black.withAlpha(0.35f));
+                g.fillRoundedRectangle(a, 4); g.fillRoundedRectangle(b, 4);
+                g.setColour(juce::Colours::white);
+                juce::Path tri; tri.addTriangle(a.getX() + 12, a.getY() + 3, a.getX() + 12, a.getBottom() - 3, a.getX() + 23, a.getCentreY());
+                g.fillPath(tri);
+                g.fillRect(b.getX() + 11, b.getY() + 3, 4.0f, 11.0f); g.fillRect(b.getX() + 19, b.getY() + 3, 4.0f, 11.0f);
+            }
         }
         text("Volumen General", 610,590,145,48,16); text("Tono", 1030,590,60,48,17); text(U("Afinación"), 1350,590,95,48,17);
         panel({14,650,268,190}, dark); panel({294,650,1378,190}, juce::Colours::black);
@@ -117,6 +126,8 @@ public:
         if (e.y > 650 && e.y < 840 && e.x > 294) { dragFrom = juce::jlimit(0.0f, 1.0f, (e.x - 303) / 1360.0f); return; }
         const int i = hit(e.getPosition()); if (i < 0) return;
         if (e.mods.isPopupMenu()) { if (i < STOP) menu(i); return; }
+        if (i < STOP && playArea(i).contains(e.position)) return transport(i, 4);
+        if (i < STOP && pauseArea(i).contains(e.position)) return transport(i, 3);
         held = i; press(i, e.mods.isShiftDown());
     }
     void mouseDrag(const juce::MouseEvent& e) override {       // drag on waveform = start/end region
@@ -143,6 +154,14 @@ private:
     juce::Image sign = juce::ImageCache::getFromMemory(BinaryData::firma_png, BinaryData::firma_pngSize);
 
     static juce::Rectangle<float> bounds(int i) { return { 18 + (i % 12) * 138.6f, 269 + (i / 12) * 80.0f, 130, 72 }; }
+    static juce::Rectangle<float> playArea(int i) { auto r = bounds(i); return { r.getX() + 5, r.getBottom() - 20, 34, 17 }; }
+    static juce::Rectangle<float> pauseArea(int i) { auto r = bounds(i); return { r.getRight() - 39, r.getBottom() - 20, 34, 17 }; }
+    void transport(int i, int type) {
+        const juce::ScopedLock l(lock); auto& p = pads[i];
+        selected = i; engine.watched = i;
+        if (type == 3) engine.push({3, i});
+        else if (p.s) engine.push({4, i, p.mode, p.mono, p.s.get(), p.gain, p.semis + p.cents / 100, p.start, p.end});
+    }
     int hit(juce::Point<int> p) { for (int i = 0; i < N; ++i) if (bounds(i).contains(p.toFloat())) return i; return -1; }
     void press(int i, bool shift) {   // called from UI and keyboard threads
         down[i] = true;
@@ -310,13 +329,24 @@ private:
         const juce::ScopedLock l(engine.recLock); engine.recorder = writer.get();
     }
 };
+struct Scaler : juce::Component {   // keeps the 1691x930 design proportional at any window size
+    Main main;
+    Scaler() { addAndMakeVisible(main); }
+    void paint(juce::Graphics& g) override { g.fillAll(juce::Colour(0xff050a1c)); }
+    void resized() override {
+        const float s = juce::jmin(getWidth() / 1691.0f, getHeight() / 930.0f);
+        main.setTransform(juce::AffineTransform::scale(s).translated((getWidth() - 1691 * s) / 2, (getHeight() - 930 * s) / 2));
+    }
+};
 struct Window : juce::DocumentWindow {
     Window() : DocumentWindow(U("Audio Sample Trigger Pro – Baja Latencia"), juce::Colours::black, allButtons) {
-        auto* c = new Main(); setUsingNativeTitleBar(true); setContentOwned(c, true); setResizable(true, false);
+        setUsingNativeTitleBar(true);
         auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea;
-        const float s = juce::jmin(1.0f, (area.getWidth() - 20) / 1691.0f, (area.getHeight() - 50) / 930.0f);
-        juce::Desktop::getInstance().setGlobalScaleFactor(s);
-        setResizable(false, false); centreWithSize(getWidth(), getHeight()); setVisible(true);
+        auto* c = new Scaler();
+        c->setSize(area.getWidth() * 8 / 10, area.getHeight() * 8 / 10);
+        setContentOwned(c, true);
+        setResizable(true, false); setResizeLimits(640, 360, 10000, 10000);
+        centreWithSize(getWidth(), getHeight()); setVisible(true);
     }
     void closeButtonPressed() override { juce::JUCEApplication::quit(); }
 };
